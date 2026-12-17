@@ -1,0 +1,46 @@
+name: Dhanbad daily GeM
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency: dhanbad-pages
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Collect and verify GeM bids
+        if: github.event_name != 'push'
+        run: |
+          set -eu
+          command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+          for delay in 0 30 90; do
+            sleep "$delay"
+            work=$(mktemp -d)
+            if (cd "$work" && python3 "$GITHUB_WORKSPACE/collector.py") && python3 build.py "$work/feed.json"; then
+              git config user.name 'github-actions[bot]'
+              git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+              git add index.html
+              git commit -m 'Refresh verified Dhanbad goods' --only index.html
+              git push
+              exit 0
+            fi
+          done
+          exit 1
+      - run: mkdir site && cp index.html site/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deployment
