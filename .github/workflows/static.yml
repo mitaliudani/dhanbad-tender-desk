@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '30 1 * * *'
+    - cron: '30 1,3 * * *'
   workflow_dispatch:
 permissions:
   contents: write
@@ -11,8 +11,21 @@ permissions:
   id-token: write
 concurrency: dhanbad-pages
 jobs:
+  probe:
+    runs-on: macos-latest
+    outputs:
+      runner: ${{ steps.test.outputs.runner }}
+    steps:
+      - id: test
+        run: |
+          if curl -fsSL --max-time 20 https://bidplus.gem.gov.in/all-bids -o /dev/null; then
+            echo runner=macos-latest >> "$GITHUB_OUTPUT"
+          else
+            echo runner=ubuntu-latest >> "$GITHUB_OUTPUT"
+          fi
   publish:
-    runs-on: ubuntu-latest
+    needs: probe
+    runs-on: ${{ needs.probe.outputs.runner }}
     timeout-minutes: 35
     environment:
       name: github-pages
@@ -20,17 +33,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Collect and verify GeM bids
-        if: github.event_name != 'push'
+        if: always() && !cancelled()
         run: |
           set -eu
-          command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
-          for delay in 0 30 90; do
-            sleep "$delay"
+          if ! command -v pdftotext; then
+            if [ "$RUNNER_OS" = macOS ]; then brew install poppler; else sudo apt-get update && sudo apt-get install -y poppler-utils; fi
+          fi
+          for delay in 0 20 backup; do
+            if [ "$delay" != backup ]; then sleep "$delay"; fi
             work=$(mktemp -d)
-            if (cd "$work" && python3 "$GITHUB_WORKSPACE/collector.py") && python3 build.py "$work/feed.json"; then
+            if [ "$delay" = backup ]; then
+              echo '::warning::Direct GeM fetch failed. Checking secondary feed age.'
+              python3 mirror.py "$work/feed.json" || exit 1
+            else
+              (cd "$work" && python3 "$GITHUB_WORKSPACE/collector.py") || continue
+            fi
+            if python3 build.py "$work/feed.json"; then
               git config user.name 'github-actions[bot]'
               git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
               git add index.html
+              if git diff --cached --quiet; then exit 0; fi
               git commit -m 'Refresh verified Dhanbad goods' --only index.html
               git push
               exit 0
