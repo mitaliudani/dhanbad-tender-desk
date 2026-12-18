@@ -12,6 +12,7 @@ permissions:
 concurrency: dhanbad-pages
 jobs:
   probe:
+    if: github.event_name != 'push'
     permissions: {}
     timeout-minutes: 5
     strategy:
@@ -51,7 +52,19 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
+      - name: Validate device dashboard
+        if: github.event_name == 'push'
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, time
+          page = pathlib.Path('index.html').read_text()
+          feed = json.loads(page.split('type="application/json">')[1].split('</script>')[0])
+          assert feed['rows'] and feed['at'] <= time.time()*1000+300000
+          assert all(r['id'] in feed['docs'] and r['due'] for r in feed['rows'])
+          print('Dashboard validated', feed['at'], len(feed['rows']))
+          PY
       - name: Collect and verify GeM bids
+        if: github.event_name != 'push'
         shell: bash
         run: |
           set -eu
