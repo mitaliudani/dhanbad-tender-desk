@@ -12,20 +12,39 @@ permissions:
 concurrency: dhanbad-pages
 jobs:
   probe:
-    runs-on: macos-latest
+    permissions: {}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     outputs:
-      runner: ${{ steps.test.outputs.runner }}
+      linux: ${{ steps.test.outputs.linux }}
+      windows: ${{ steps.test.outputs.windows }}
+      apple: ${{ steps.test.outputs.apple }}
+      arm: ${{ steps.test.outputs.arm }}
     steps:
       - id: test
+        shell: bash
         run: |
-          if curl -fsSL --max-time 20 https://bidplus.gem.gov.in/all-bids -o /dev/null; then
-            echo runner=macos-latest >> "$GITHUB_OUTPUT"
+          os='${{ matrix.os }}'
+          case "$os" in
+            ubuntu-latest) target=linux ;;
+            windows-latest) target=windows ;;
+            macos-latest) target=apple ;;
+            *) target=arm ;;
+          esac
+          if curl -fsSL --max-time 25 https://bidplus.gem.gov.in/all-bids -o listing && grep -q csrf_bd_gem_nk listing; then
+            echo "$target=$os" >> "$GITHUB_OUTPUT"
+            echo "$os reached GeM" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo runner=ubuntu-latest >> "$GITHUB_OUTPUT"
+            echo "$os could not verify GeM" >> "$GITHUB_STEP_SUMMARY"
           fi
   publish:
     needs: probe
-    runs-on: ${{ needs.probe.outputs.runner }}
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.probe.outputs.linux || needs.probe.outputs.arm || needs.probe.outputs.windows || needs.probe.outputs.apple || 'ubuntu-latest' }}
     timeout-minutes: 35
     environment:
       name: github-pages
@@ -33,22 +52,30 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Collect and verify GeM bids
-        if: always() && !cancelled()
+        shell: bash
         run: |
           set -eu
           if ! command -v pdftotext; then
-            if [ "$RUNNER_OS" = macOS ]; then brew install poppler; else sudo apt-get update && sudo apt-get install -y poppler-utils; fi
+            if [ "$RUNNER_OS" = macOS ]; then brew install poppler; elif [ "$RUNNER_OS" = Windows ]; then choco install poppler -y; export PATH="/c/ProgramData/chocolatey/bin:$PATH"; else sudo apt-get update && sudo apt-get install -y poppler-utils; fi
           fi
+          PY=python3
+          if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          collector="$PWD/collector.py"
           for delay in 0 20 backup; do
             if [ "$delay" != backup ]; then sleep "$delay"; fi
             work=$(mktemp -d)
             if [ "$delay" = backup ]; then
               echo '::warning::Direct GeM fetch failed. Checking secondary feed age.'
-              python3 mirror.py "$work/feed.json" || exit 1
+              "$PY" mirror.py "$work/feed.json" || exit 1
             else
-              (cd "$work" && python3 "$GITHUB_WORKSPACE/collector.py") || continue
+              (cd "$work" && "$PY" "$collector") || continue
             fi
-            if python3 build.py "$work/feed.json"; then
+            if "$PY" build.py "$work/feed.json"; then
+              if [ "$delay" = backup ]; then
+                echo 'Backup snapshot only. Direct fetch failed.' >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo 'Direct GeM collection verified.' >> "$GITHUB_STEP_SUMMARY"
+              fi
               git config user.name 'github-actions[bot]'
               git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
               git add index.html
@@ -59,7 +86,8 @@ jobs:
             fi
           done
           exit 1
-      - run: mkdir site && cp index.html site/
+      - shell: bash
+        run: mkdir site && cp index.html site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
