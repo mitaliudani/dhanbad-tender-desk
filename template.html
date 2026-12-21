@@ -61,10 +61,24 @@ out.textContent=(words.includes('emd')&&r.emd?'EMD · '+money(r.emd)+'\n\n':'')+
 }
 function notice(r){$('notices').innerHTML='<p>'+esc(r.corr).replaceAll('Modified On','\n\nModified On')+'</p>'+r.links.map((p,i)=>'<a class=btn target=_blank rel=noopener href="'+base+esc(p)+'">Notice PDF '+(i+1)+'</a> ').join('')+'<small id=checked> '+(r.pending||r.corr==='Check pending'?'Latest notice check pending. Confirm on GeM.':'Saved notice status. Verify changes on GeM.')+'</small>'}
 function showBid(id){let r=data.find(x=>x.id==id);panel(r);$('modal').showModal();$('modal').scrollTop=0}
+// CSV encoder start
+function csvField(value){
+ let text=String(value??'');
+ if(typeof value==='string'&&(/^[\t\r\n]/.test(text)||/^[\s\u0000-\u001f\u007f]*[=+@-]/u.test(text)))text="'"+text;
+ return '"'+text.replaceAll('"','""')+'"';
+}
+function encodeCSV(records){
+ if(!records.length)return '';
+ const headers=Object.keys(records[0]);
+ return '\ufeff'+[headers,...records.map(row=>headers.map(key=>row[key]))].map(row=>row.map(csvField).join(',')).join('\r\n');
+}
+// CSV encoder end
 $('excel').onclick=()=>{
 if(!view.length)return alert('No matching bids')
 let records=view.map(r=>({'Bid number':r.no,'Item':r.item,'Quantity':r.qty,Buyer:org(r),Organisation:r.buyer,Office:r.office,'Published IST':r.start.replace('T',' '),'Due IST':r.due.replace('T',' '),Status:left(r)>0?'Open':'Closed','EMD INR':r.emd=='No'?'Not required':Number(r.emd)||r.emd||'Check PDF','Estimated INR':Number(r.value)||'Check PDF','ePBG %':r.pbg,Turnover:r.turnover,Experience:r.experience,'Delivery excerpt':r.location,Corrigendum:r.corr,'Original PDF':pdf(r),'Notice PDFs':r.links.map(p=>base+p).join(' ')}))
-{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+[Object.keys(records[0]),...records.map(Object.values)].map(row=>row.map(v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n')],{type:'text/csv'}));a.download='Dhanbad.csv';a.click();return}
+const url=URL.createObjectURL(new Blob([encodeCSV(records)],{type:'text/csv;charset=utf-8'}));
+const a=document.createElement('a');a.href=url;a.download='Dhanbad.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+
  }
 const checked=feed.at
 data=[...feed.rows,...(feed.history||[])]
