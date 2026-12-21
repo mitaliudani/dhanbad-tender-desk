@@ -1,0 +1,61 @@
+name: Tender build validation
+on:
+  pull_request:
+    paths: [build.py, .github/workflows/build-validation.yml]
+  push:
+    branches: [main, fix/validate-tender-build]
+    paths: [build.py, .github/workflows/build-validation.yml]
+permissions:
+  contents: read
+jobs:
+  synthetic-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run normal and optimized Python validation tests
+        run: |
+          python - <<'PY'
+          import base64, copy, gzip, json, pathlib, subprocess, sys, tempfile
+          build = pathlib.Path('build.py').resolve()
+          row = {'id':'123', 'no':'GEM/2026/B/1000000', 'due':'2026-12-31T12:00:00', 'corr':'None', 'links':[], 'location':'Dhanbad'}
+          old_page = '<script type="application/json">'+json.dumps({'rows':[], 'history':[], 'docs':{}})+'</script>'
+          normal_template = '<script type="application/json">__DESK_FEED__</script>'
+          def packed(text):
+              return base64.b64encode(gzip.compress(text.encode(), mtime=0)).decode()
+          def run_case(name, rows, docs, error=None, template=normal_template):
+              for flags in ([], ['-O']):
+                  with tempfile.TemporaryDirectory() as work:
+                      root = pathlib.Path(work)
+                      page = root / 'index.html'
+                      page.write_text(old_page)
+                      (root / 'template.html').write_text(template)
+                      feed = {'rows':rows, 'docs':docs, 'at':1760000000000}
+                      (root / 'feed.json').write_text(json.dumps(feed))
+                      result = subprocess.run([sys.executable,*flags,str(build),'feed.json'], cwd=root, capture_output=True, text=True)
+                      if error:
+                          assert result.returncode != 0, (name, flags, 'invalid feed accepted')
+                          assert error in result.stderr, (name, flags, result.stderr)
+                          assert page.read_text()==old_page, (name, flags, 'existing dashboard overwritten')
+                      else:
+                          assert result.returncode == 0, (name, flags, result.stderr)
+                          rendered = json.loads(page.read_text().split('type="application/json">')[1].split('</script>')[0])
+                          assert len(rendered['rows'])==1 and rendered['rows'][0]['id']=='123'
+                          redacted = gzip.decompress(base64.b64decode(rendered['docs']['123'])).decode()
+                          assert row['no'] in redacted and '[see original PDF]' in redacted
+                          assert 'test@example.invalid' not in redacted and '123456789012' not in redacted
+                      print('PASS',name,'optimized' if flags else 'normal')
+          valid = {'123':packed(row['no']+' synthetic contact test@example.invalid 123456789012')}
+          run_case('valid and redacted', [copy.deepcopy(row)], valid)
+          run_case('duplicate ID', [copy.deepcopy(row),copy.deepcopy(row)], valid, 'Duplicate current bid document ID')
+          run_case('invalid ID', [dict(row,id='bad')], {'bad':valid['123']}, 'Invalid bid document ID')
+          run_case('mismatched document', [copy.deepcopy(row)], {'123':packed('wrong document')}, 'Document text does not match bid number')
+          run_case('unexpected CSRF marker', [dict(row,buyer='csrf_synthetic')],valid,'Unexpected CSRF marker')
+          run_case('missing template placeholder',[copy.deepcopy(row)],valid,'Expected exactly one dashboard feed placeholder',template='missing')
+          run_case('duplicate template placeholder',[copy.deepcopy(row)],valid,'Expected exactly one dashboard feed placeholder',template=normal_template+normal_template)
+          PY
