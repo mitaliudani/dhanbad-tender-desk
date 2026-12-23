@@ -1,0 +1,52 @@
+name: Tender PDF search response ordering
+on:
+  pull_request:
+    paths: ['template.html', '.github/workflows/pdf-search-regression.yml']
+  push:
+    paths: ['template.html', '.github/workflows/pdf-search-regression.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  search-order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test delayed PDF successes and failures offline
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const html = fs.readFileSync('template.html','utf8');
+          const marker = "$('ask').onsubmit=";
+          assert.equal(html.split(marker).length, 2, 'Expected one PDF search handler');
+          const source = html.split(marker)[1].split('\n}\nfunction notice')[0];
+          (async()=>{
+            let searchRequest=0;
+            const fields={answer:{textContent:''},query:{value:''}};
+            const $=id=>fields[id], r={emd:'10000'}, money=v=>v;
+            const pending=[];
+            const readPDF=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
+            const submitHandler=eval('('+source+')');
+            const submit=q=>{fields.query.value=q;return submitHandler({preventDefault(){}})};
+            const first=submit('emd'), second=submit('payment');
+            pending[1].resolve('Payment terms within 30 days');
+            await second;
+            const expected=fields.answer.textContent;
+            assert.match(expected,/Payment terms/);
+            pending[0].resolve('EMD deposit 10000');
+            await first;
+            assert.equal(fields.answer.textContent,expected,'Obsolete success must not replace latest results');
+            const third=submit('emd'), fourth=submit('payment');
+            pending[3].resolve('Payment terms within 30 days');
+            await fourth;
+            pending[2].reject(Error('old read failed'));
+            await third;
+            assert.equal(fields.answer.textContent,expected,'Obsolete failure must not replace latest results');
+            console.log('PASS stale tender PDF search responses');
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
