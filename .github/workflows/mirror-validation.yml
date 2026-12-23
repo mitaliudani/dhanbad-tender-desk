@@ -1,0 +1,90 @@
+name: Tender mirror validation
+on:
+  pull_request:
+    paths: [mirror.py, .github/workflows/mirror-validation.yml]
+  push:
+    branches: [main, fix/validate-mirror-snapshot]
+    paths: [mirror.py, .github/workflows/mirror-validation.yml]
+permissions:
+  contents: read
+jobs:
+  mirror-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify fallback snapshot with no network requests
+        run: |
+          cat > mirror-fixtures.py <<'PY'
+          import base64, copy, gzip, unittest
+          from mirror import validate_snapshot
+          
+          NOW = 1797854400
+          AT = NOW * 1000
+          ROW = {'id':'123456','no':'GEM/2026/B/1234567','qty':12,'location':'Dhanbad, Jharkhand'}
+          TEXT = gzip.compress((ROW['no'] + ' synthetic document').encode())
+          CACHE = base64.b64encode(TEXT).decode()
+          
+          class SnapshotTest(unittest.TestCase):
+              def setUp(self):
+                  self.old = {'at':AT - 120000, 'rows':[ROW], 'docs':{}}
+                  self.data = {'at':AT-30000, 'rows':[copy.deepcopy(ROW)]}
+                  self.calls = []
+              def fetch(self,path):
+                  self.calls.append(path)
+                  return TEXT
+              def validate(self):
+                  return validate_snapshot(self.data,self.old,NOW,self.fetch)
+              def reject(self, message):
+                  with self.assertRaisesRegex(ValueError,message):
+                      self.validate()
+                  self.assertEqual(self.calls,[], 'structurally invalid feed must not fetch documents')
+              def test_valid_fetched(self):
+                  result=self.validate()
+                  self.assertEqual(result['docs'],{'123456':CACHE})
+                  self.assertEqual(self.calls,['text/123456'])
+                  self.assertTrue(result['mirror'])
+                  self.assertNotIn('docs',self.data)
+              def test_cached_document(self):
+                  self.old['docs']['123456']=CACHE
+                  self.assertEqual(self.validate()['docs']['123456'],CACHE)
+                  self.assertEqual(self.calls,[])
+              def test_stale_future_and_baseline(self):
+                  for change in ({'at':AT+1},{'at':AT-86400000},{'at':AT-120001},{'at':True},{'baseline':True}):
+                      with self.subTest(change=change):
+                          self.data={'at':AT-30000,'rows':[copy.deepcopy(ROW)],**change}
+                          self.reject('No current feed')
+              def test_duplicate_detected_before_fetch(self):
+                  self.data['rows'].append(copy.deepcopy(ROW))
+                  self.reject('Duplicate document ID')
+              def test_invalid_row_values(self):
+                  for change,msg in [({'id':'../secret'},'Invalid document ID'),({'no':'not a bid'},'Invalid bid number'),({'qty':True},'Invalid goods quantity'),({'qty':0},'Invalid goods quantity'),({'location':'NotDhanbad'},'Unverified Dhanbad location')]:
+                      with self.subTest(change=change):
+                          self.data['rows']=[{**ROW,**change}]
+                          self.reject(msg)
+              def test_count_guard(self):
+                  self.data['rows']=[]
+                  self.reject('invalid count')
+                  self.data['rows']=[ROW]*2001
+                  self.reject('invalid count')
+                  self.data['rows']=[ROW]
+                  self.old['rows']=[ROW]*3
+                  self.reject('invalid count')
+              def test_mismatched_document(self):
+                  self.old['docs']['123456']=base64.b64encode(gzip.compress(b'other bid')).decode()
+                  with self.assertRaisesRegex(ValueError,'does not match bid number'):
+                      self.validate()
+                  self.assertEqual(self.calls,[])
+              def test_location_hindi(self):
+                  self.data['rows'][0]['location']='पता: धनबाद, झारखंड'
+                  self.assertTrue(self.validate()['mirror'])
+          
+          if __name__=='__main__': unittest.main(verbosity=2)
+          PY
+          python mirror-fixtures.py
+          python -O mirror-fixtures.py
