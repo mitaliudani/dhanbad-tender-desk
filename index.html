@@ -69,9 +69,10 @@ let records=view.map(r=>({'Bid number':r.no,'Item':r.item,'Quantity':r.qty,Buyer
 const checked=feed.at
 data=[...feed.rows,...(feed.history||[])]
 function stamp(){
-const old=Date.now()-checked>86400000
-$('fresh').textContent=(old?'Data over 24 hours old · ':'')+(online?'Last GeM check':'Offline copy')+' · '+new Date(checked).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'})+' IST'
-$('fresh').className=old?'urgent':'green'
+const now=Date.now(),valid=Number.isSafeInteger(checked)&&checked>0&&checked<=now
+const old=valid&&now-checked>=86400000
+$('fresh').textContent=valid?(old?'Data at least 24 hours old · ':'')+(online?'Last GeM check':'Offline copy')+' · '+new Date(checked).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'})+' IST':'Verification time unavailable or invalid · Confirm directly on GeM'
+$('fresh').className=!valid||old?'urgent':'green'
 const messages=[]
 if(!online)messages.push('This saved copy does not update.')
 if(feed.missing)messages.push(feed.missing+' unreadable PDF(s).')
