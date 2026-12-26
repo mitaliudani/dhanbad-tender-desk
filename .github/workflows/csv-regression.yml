@@ -1,0 +1,49 @@
+name: Tender CSV regression
+on:
+  pull_request:
+    paths:
+      - template.html
+      - .github/workflows/csv-regression.yml
+  push:
+    paths:
+      - template.html
+      - .github/workflows/csv-regression.yml
+permissions:
+  contents: read
+jobs:
+  csv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify actual template CSV serializer with synthetic fixtures
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const vm = require('node:vm');
+          const src = fs.readFileSync('template.html','utf8');
+          const begin = src.indexOf('// CSV encoder start');
+          const end = src.indexOf('// CSV encoder end');
+          assert(begin >= 0 && end > begin);
+          const context = vm.createContext({});
+          vm.runInContext(src.slice(begin,end), context);
+          const {csvField,encodeCSV} = context;
+          for (const dangerous of ['=1+1',' +1','\t@SUM(1,2)','\n-1','\rplain','\u00a0=1','\u0000=1','\ufeff+1']) {
+            assert.equal(csvField(dangerous), '"\''+dangerous.replaceAll('"','""')+'"');
+          }
+          assert.equal(csvField('Safety, PPE'), '"Safety, PPE"');
+          assert.equal(csvField('Model "A"'), '"Model ""A"""');
+          assert.equal(csvField('धनबाद'), '"धनबाद"');
+          assert.equal(csvField('line\nbreak'), '"line\nbreak"');
+          assert.equal(csvField(-3), '"-3"');
+          assert.equal(csvField(0), '"0"');
+          assert.equal(csvField(null), '""');
+          assert.equal(encodeCSV([]), '');
+          const expected = '\ufeff"Item","Quantity"\r\n"धनबाद","0"\r\n"a,b","2"';
+          assert.equal(encodeCSV([{Item:'धनबाद',Quantity:0},{Quantity:2,Item:'a,b'}]),expected);
+          console.log('All CSV encoding fixtures passed.');
+          JS
